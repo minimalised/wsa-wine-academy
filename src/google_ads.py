@@ -24,9 +24,11 @@ AGE = {
 
 GENDER = {"MALE": "남성", "FEMALE": "여성", "UNDETERMINED": "알 수 없음"}
 
+# 전환은 "모든 전환"(all_conversions)을 쓴다. 보조 전환 액션은 "전환" 열에 0으로 나와서
+# 광고 관리자 화면과 맞지 않았다(2026-12-01 결정).
 METRICS = (
     "metrics.impressions, metrics.clicks, customer.currency_code, "
-    "metrics.cost_micros, metrics.conversions, metrics.conversions_value"
+    "metrics.cost_micros, metrics.all_conversions, metrics.all_conversions_value"
 )
 
 
@@ -62,8 +64,8 @@ class GoogleAds:
             r.metrics.clicks,
             r.customer.currency_code,
             round(r.metrics.cost_micros / 1_000_000),
-            round(r.metrics.conversions, 2),
-            round(r.metrics.conversions_value, 2),
+            round(r.metrics.all_conversions, 2),
+            round(r.metrics.all_conversions_value, 2),
         ]
 
     @staticmethod
