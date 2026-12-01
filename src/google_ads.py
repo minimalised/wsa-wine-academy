@@ -97,6 +97,19 @@ class GoogleAds:
             key_len=3,
         )
 
+    def conversion_action_summary(self, start, end):
+        """월 × 전환 액션별 모든 전환·주요 전환 합계. 시트에는 쓰지 않고 로그로만 남긴다."""
+        q = (
+            "SELECT segments.month, segments.conversion_action_name, segments.conversion_action_category, "
+            "metrics.all_conversions, metrics.all_conversions_value, metrics.conversions "
+            f"FROM customer WHERE segments.date BETWEEN '{start:%Y-%m-%d}' AND '{end:%Y-%m-%d}'"
+        )
+        return [
+            [r.segments.month, r.segments.conversion_action_name, r.segments.conversion_action_category.name,
+             round(r.metrics.all_conversions, 2), round(r.metrics.all_conversions_value), round(r.metrics.conversions, 2)]
+            for r in self._search(q)
+        ]
+
     def device_daily(self, start, end):
         """구글_일자별_기기: 일, 캠페인, 기기, 노출수 ~ 전환 가치"""
         q = (

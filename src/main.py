@@ -65,6 +65,10 @@ def run(start, end, dry_run, sources):
         from .google_ads import GoogleAds
 
         g = GoogleAds()
+        # 시트·광고 관리자 수치와 대조하기 쉽게 전환 액션별 합계를 남긴다.
+        print("구글 전환 액션별 합계(월, 액션, 분류, 모든 전환, 모든 전환 가치, 주요 전환):")
+        for row in sorted(g.conversion_action_summary(m_start, m_end)):
+            print("  ", *row, sep=" | ")
         g_campaign = g.campaign_monthly(m_start, m_end)
         g_keyword = g.keyword_monthly(m_start, m_end)
         g_device = g.device_daily(d_start, d_end)
