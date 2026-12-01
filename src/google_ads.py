@@ -24,12 +24,12 @@ AGE = {
 
 GENDER = {"MALE": "남성", "FEMALE": "여성", "UNDETERMINED": "알 수 없음"}
 
-# 전환은 "모든 전환"(all_conversions)을 쓴다. 보조 전환 액션은 "전환" 열에 0으로 나와서
-# 광고 관리자 화면과 맞지 않았다(2026-12-01 결정).
-METRICS = (
-    "metrics.impressions, metrics.clicks, customer.currency_code, "
-    "metrics.cost_micros, metrics.all_conversions, metrics.all_conversions_value"
-)
+# 노출·클릭·비용은 리소스에서 그대로 가져온다.
+BASE_METRICS = "metrics.impressions, metrics.clicks, customer.currency_code, metrics.cost_micros"
+# 전환은 "모든 전환" 중 구매(PURCHASE) 분류 액션만 센다(2026-12-01 결정).
+# 모든 전환 전체에는 page_view·view_item 같은 GA4 행동이 섞여 월 수천 건으로 부풀고,
+# 주요 전환("전환" 열)만 쓰면 보조로 설정된 구매 액션(예: 11/23 이후 "구매")이 0으로 빠진다.
+CONVERSION_CATEGORIES = ("PURCHASE",)
 
 
 def _client():
@@ -57,44 +57,51 @@ class GoogleAds:
         for batch in stream:
             yield from batch.results
 
-    @staticmethod
-    def _metrics(r):
-        return [
-            r.metrics.impressions,
-            r.metrics.clicks,
-            r.customer.currency_code,
-            round(r.metrics.cost_micros / 1_000_000),
-            round(r.metrics.all_conversions, 2),
-            round(r.metrics.all_conversions_value, 2),
-        ]
+    def _rows(self, fields, resource, start, end, key):
+        """fields 단위로 [키..., 노출수, 클릭수, 통화 코드, 비용, 전환, 전환 가치] 행을 만든다.
 
-    @staticmethod
-    def _where(start, end):
-        return (
-            f"WHERE segments.date BETWEEN '{start:%Y-%m-%d}' AND '{end:%Y-%m-%d}' "
-            "AND metrics.impressions > 0"
+        전환 액션 분류 세그먼트는 노출·클릭 지표와 한 쿼리에 넣을 수 없어서 두 번 조회해 키로 합친다.
+        광고그룹 단위로 나뉘어 나오는 행은 키 기준으로 먼저 합친 뒤 전환을 붙인다.
+        """
+        where = f"WHERE segments.date BETWEEN '{start:%Y-%m-%d}' AND '{end:%Y-%m-%d}'"
+        base = _sum_rows(
+            [
+                [*key(r), r.metrics.impressions, r.metrics.clicks, r.customer.currency_code,
+                 round(r.metrics.cost_micros / 1_000_000)]
+                for r in self._search(
+                    f"SELECT {fields}, {BASE_METRICS} FROM {resource} {where} AND metrics.impressions > 0"
+                )
+            ],
+            key_len=len(key_fields(fields)),
         )
+        categories = ", ".join(f"'{c}'" for c in CONVERSION_CATEGORIES)
+        conv = {}
+        for r in self._search(
+            f"SELECT {fields}, segments.conversion_action_category, "
+            f"metrics.all_conversions, metrics.all_conversions_value FROM {resource} {where} "
+            f"AND segments.conversion_action_category IN ({categories})"
+        ):
+            c = conv.setdefault(tuple(key(r)), [0.0, 0.0])
+            c[0] += r.metrics.all_conversions
+            c[1] += r.metrics.all_conversions_value
+        n = len(key_fields(fields))
+        return [
+            [*row, round(conv.get(tuple(row[:n]), (0, 0))[0], 2), round(conv.get(tuple(row[:n]), (0, 0))[1], 2)]
+            for row in base
+        ]
 
     def campaign_monthly(self, start, end):
         """구글_일반: 월, 캠페인, 노출수, 클릭수, 통화 코드, 비용, 전환, 전환 가치"""
-        q = f"SELECT segments.month, campaign.name, {METRICS} FROM campaign {self._where(start, end)}"
-        return [
-            [_date(r.segments.month), r.campaign.name, *self._metrics(r)]
-            for r in self._search(q)
-        ]
+        return self._rows(
+            "segments.month, campaign.name", "campaign", start, end,
+            lambda r: [_date(r.segments.month), r.campaign.name],
+        )
 
     def keyword_monthly(self, start, end):
         """구글_일반_키워드: 월, 캠페인, 검색 키워드, 노출수 ~ 전환 가치"""
-        q = (
-            f"SELECT segments.month, campaign.name, ad_group_criterion.keyword.text, {METRICS} "
-            f"FROM keyword_view {self._where(start, end)}"
-        )
-        return _sum_rows(
-            [
-                [_date(r.segments.month), r.campaign.name, r.ad_group_criterion.keyword.text, *self._metrics(r)]
-                for r in self._search(q)
-            ],
-            key_len=3,
+        return self._rows(
+            "segments.month, campaign.name, ad_group_criterion.keyword.text", "keyword_view", start, end,
+            lambda r: [_date(r.segments.month), r.campaign.name, r.ad_group_criterion.keyword.text],
         )
 
     def conversion_action_summary(self, start, end):
@@ -112,47 +119,31 @@ class GoogleAds:
 
     def device_daily(self, start, end):
         """구글_일자별_기기: 일, 캠페인, 기기, 노출수 ~ 전환 가치"""
-        q = (
-            f"SELECT segments.date, campaign.name, segments.device, {METRICS} "
-            f"FROM campaign {self._where(start, end)}"
+        return self._rows(
+            "segments.date, campaign.name, segments.device", "campaign", start, end,
+            lambda r: [_date(r.segments.date), r.campaign.name,
+                       DEVICE.get(r.segments.device.name, r.segments.device.name)],
         )
-        return [
-            [_date(r.segments.date), r.campaign.name, DEVICE.get(r.segments.device.name, r.segments.device.name),
-             *self._metrics(r)]
-            for r in self._search(q)
-        ]
 
     def age_monthly(self, start, end):
         """구글_연령: 월, 캠페인, 연령, 노출수 ~ 전환 가치"""
-        q = (
-            f"SELECT segments.month, campaign.name, ad_group_criterion.age_range.type, {METRICS} "
-            f"FROM age_range_view {self._where(start, end)}"
-        )
-        return _sum_rows(
-            [
-                [_date(r.segments.month), r.campaign.name,
-                 AGE.get(r.ad_group_criterion.age_range.type_.name, r.ad_group_criterion.age_range.type_.name),
-                 *self._metrics(r)]
-                for r in self._search(q)
-            ],
-            key_len=3,
+        return self._rows(
+            "segments.month, campaign.name, ad_group_criterion.age_range.type", "age_range_view", start, end,
+            lambda r: [_date(r.segments.month), r.campaign.name,
+                       AGE.get(r.ad_group_criterion.age_range.type_.name, r.ad_group_criterion.age_range.type_.name)],
         )
 
     def gender_monthly(self, start, end):
         """구글_성별: 월, 캠페인, 성별, 노출수 ~ 전환 가치"""
-        q = (
-            f"SELECT segments.month, campaign.name, ad_group_criterion.gender.type, {METRICS} "
-            f"FROM gender_view {self._where(start, end)}"
+        return self._rows(
+            "segments.month, campaign.name, ad_group_criterion.gender.type", "gender_view", start, end,
+            lambda r: [_date(r.segments.month), r.campaign.name,
+                       GENDER.get(r.ad_group_criterion.gender.type_.name, r.ad_group_criterion.gender.type_.name)],
         )
-        return _sum_rows(
-            [
-                [_date(r.segments.month), r.campaign.name,
-                 GENDER.get(r.ad_group_criterion.gender.type_.name, r.ad_group_criterion.gender.type_.name),
-                 *self._metrics(r)]
-                for r in self._search(q)
-            ],
-            key_len=3,
-        )
+
+
+def key_fields(fields):
+    return [f.strip() for f in fields.split(",")]
 
 
 def _date(s):
